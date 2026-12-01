@@ -11,8 +11,8 @@ help:
 	@echo "  test         - Run test suite"
 	@echo "  lint         - Run linters (ruff, mypy)"
 	@echo "  format       - Format code (black, isort)"
-	@echo "  ingest       - Download and chunk demo videos"
-	@echo "  embed        - Extract keyframes and compute embeddings"
+	@echo "  ingest       - Download demo videos"
+	@echo "  embed        - Chunk videos, extract keyframes, transcribe and compute embeddings"
 	@echo "  index        - Build vector index"
 	@echo "  ui           - Launch Streamlit UI"
 	@echo "  up           - Start Docker services"
@@ -50,13 +50,9 @@ format:
 
 ingest:
 	python scripts/download_demo_data.py
-	python scripts/chunk_videos.py
 
 embed:
-	python scripts/extract_keyframes.py
-	python scripts/embed_clip.py
-	python scripts/transcribe_whisper.py
-	python scripts/embed_text.py
+	python scripts/process_videos.py
 
 index:
 	python scripts/build_index.py
