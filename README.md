@@ -1,194 +1,118 @@
-# VideoRAG: Multimodal Retrieval-Augmented Generation over Video Corpora
+<div align="center">
 
-[![CI](https://github.com/AyhamJo7/VideoRAG/actions/workflows/ci.yaml/badge.svg)](https://github.com/AyhamJo7/VideoRAG/actions)
-[![Python 3.11](https://img.shields.io/badge/python-3.11-blue.svg)](https://www.python.org/downloads/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-<p align="center">
-  <img src=".github/assets/banner.png" alt="VideoRAG" width="800" />
-</p>
+<img src=".github/assets/banner.png" alt="VideoRAG" width="800" />
 
-**VideoRAG** is a production-grade system for multimodal retrieval-augmented generation over video collections. Ask natural language questions about your videos and get timestamped, grounded answers with source clips.
+# VideoRAG
 
-## Features
+**Ask questions about your videos. Get answers with the exact moment they were said or shown.**
 
-- **Multimodal Retrieval**: Hybrid search across visual (CLIP) and textual (transcript) modalities
-- **Automatic Transcription**: Whisper-based ASR with speaker diarization support
-- **Temporal Chunking**: Intelligent video segmentation with configurable overlap
-- **Grounded Generation**: LLM answers with source citations and exact timestamps
-- **Interactive UI**: Streamlit interface with video playback and keyframe previews
-- **Vector Search**: Milvus-powered efficient similarity search at scale
-- **Docker Ready**: Complete stack deployment with compose
-- **Evaluation Tools**: Built-in metrics (Hit@K, Precision@K, MRR)
+Videos are cut into overlapping segments, transcribed with Whisper, embedded with CLIP (what the
+frames look like) and a text model (what is said), and searched together in Milvus. An LLM answers
+from the retrieved segments and cites them with timestamps.
 
-## Architecture
+[![CI](https://github.com/AyhamJo7/VideoRAG/actions/workflows/ci.yaml/badge.svg)](https://github.com/AyhamJo7/VideoRAG/actions/workflows/ci.yaml)
+[![Python](https://img.shields.io/badge/python-3.11-3776AB?logo=python&logoColor=white)](pyproject.toml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
+[![Vector DB: Milvus](https://img.shields.io/badge/vector%20db-Milvus-00a1ea.svg)](https://milvus.io)
 
-```
-┌─────────────┐
-│ Video Files │
-└──────┬──────┘
-       │
-       ▼
-┌─────────────────────────────────────────────────┐
-│  Ingestion Pipeline                             │
-│  ┌──────────┐  ┌──────────┐  ┌──────────────┐  │
-│  │ Chunking │→ │ Keyframes│→ │ Transcription│  │
-│  └──────────┘  └──────────┘  └──────────────┘  │
-└────────────────────┬────────────────────────────┘
-                     │
-                     ▼
-┌─────────────────────────────────────────────────┐
-│  Embedding & Indexing                           │
-│  ┌───────────┐     ┌──────────────┐            │
-│  │CLIP (img) │     │Text Embedder │            │
-│  └─────┬─────┘     └───────┬──────┘            │
-│        │                   │                    │
-│        └────────┬──────────┘                    │
-│                 ▼                                │
-│         ┌──────────────┐                        │
-│         │Milvus Index  │                        │
-│         └──────────────┘                        │
-└─────────────────────────────────────────────────┘
-                     │
-                     ▼
-┌─────────────────────────────────────────────────┐
-│  Retrieval & Generation                         │
-│  ┌──────────┐  ┌──────────┐  ┌──────────────┐  │
-│  │ Query    │→ │ Hybrid   │→ │ Grounded LLM │  │
-│  │ Encoding │  │ Search   │  │ Answer       │  │
-│  └──────────┘  └──────────┘  └──────────────┘  │
-└─────────────────────────────────────────────────┘
-                     │
-                     ▼
-               ┌──────────┐
-               │Streamlit │
-               │    UI    │
-               └──────────┘
+[How it works](#how-it-works) · [Quickstart](#quickstart) · [Configuration](#configuration) · [Python API](#python-api) · [Evaluation](#evaluation) · [Limitations](#limitations)
+
+</div>
+
+---
+
+## How it works
+
+```mermaid
+flowchart LR
+    V[("Videos<br/>data/videos")] --> C["Chunk<br/>30 s segments, 5 s overlap"]
+    C --> K["Keyframes<br/>2 per second"]
+    C --> W["Whisper<br/>transcript per segment"]
+    K --> CE["CLIP image<br/>embedding"]
+    W --> TE["Sentence-transformers<br/>text embedding"]
+    CE --> M[("Milvus<br/>one row per segment")]
+    TE --> M
+    Q([Question]) --> QE["Encode with CLIP text<br/>and the text model"]
+    QE --> H["Hybrid search<br/>weighted CLIP + text scores"]
+    M --> H
+    H --> G["LLM answer from the<br/>retrieved segments"]
+    G --> UI["Streamlit UI<br/>answer, timestamps, keyframes"]
 ```
 
-## Quick Start
+1. **Chunk** ([`io/chunking.py`](src/videorag/io/chunking.py)) each video into overlapping
+   time segments (`CHUNK_LENGTH_SEC`, `CHUNK_OVERLAP_SEC`).
+2. **Keyframes** ([`vision/keyframes.py`](src/videorag/vision/keyframes.py)): sample frames at
+   `KEYFRAME_SAMPLE_RATE` per second and embed them with
+   [CLIP](src/videorag/vision/clip_embedder.py).
+3. **Transcribe** ([`asr/whisper_transcriber.py`](src/videorag/asr/whisper_transcriber.py)) with
+   Whisper and embed the transcript with
+   [sentence-transformers](src/videorag/text/embedder.py).
+4. **Index** both embeddings per segment in [Milvus](src/videorag/index/milvus_client.py).
+5. **Retrieve** with `search_hybrid`: the question is encoded by CLIP's text tower (to match
+   visuals) and by the text model (to match speech); the two similarity scores are combined with
+   `CLIP_WEIGHT` and `TEXT_WEIGHT`, normalised to sum to one.
+6. **Answer** ([`rag/generator.py`](src/videorag/rag/generator.py)): the top segments are put in a
+   prompt and OpenAI or Anthropic generates an answer grounded in them.
 
-### Prerequisites
+## Quickstart
 
-- Python 3.11+
-- ffmpeg
-- Docker & Docker Compose (for Milvus)
-- API key for OpenAI or Anthropic (for answer generation)
-
-### Installation
+Requires Python 3.11, [ffmpeg](https://ffmpeg.org), Docker (for Milvus) and an OpenAI or
+Anthropic API key.
 
 ```bash
-# Clone repository
 git clone https://github.com/AyhamJo7/VideoRAG.git
 cd VideoRAG
+make setup                  # venv, editable install with dev extras, pre-commit hooks
+cp .env.example .env        # set OPENAI_API_KEY or ANTHROPIC_API_KEY and LLM_PROVIDER
 
-# Create virtual environment and install
-make setup
-
-# Or manually:
-python3.11 -m venv venv
-source venv/bin/activate  # On Windows: venv\Scripts\activate
-pip install -e ".[dev]"
+make up                     # start Milvus (with etcd and MinIO) through compose.yaml
 ```
 
-### Configuration
+Put videos you have the right to use in `data/videos/` (MP4, AVI, MKV, MOV, WEBM), or fetch the
+demo set with `make ingest`. Then:
 
 ```bash
-# Copy environment template
-cp .env.example .env
-
-# Edit .env with your settings:
-# - Add OpenAI or Anthropic API key
-# - Adjust chunk length, embedding models, etc.
+make embed                  # chunk, keyframes, transcribe, embed  (scripts/process_videos.py)
+make index                  # insert into Milvus                    (scripts/build_index.py)
+make ui                     # Streamlit on http://localhost:8501
 ```
 
-### Usage
+Try: *"Find where the lecture explains backpropagation"*, *"Show clips about data
+preprocessing"*, *"When does the speaker discuss ethical AI?"*
 
-#### 1. Start Milvus
+## Make targets
 
-```bash
-make up  # Starts Milvus with docker-compose
-```
-
-#### 2. Add Videos
-
-Place your video files in `data/videos/`. Supported formats: MP4, AVI, MKV, MOV, WEBM.
-
-**IMPORTANT**: Only use videos you have rights to! See `data/videos/README.md` for recommendations.
-
-#### 3. Process Videos
-
-```bash
-# Process all videos: chunk → extract keyframes → transcribe → embed
-python scripts/process_videos.py
-```
-
-This pipeline:
-- Chunks videos into 30s segments (configurable)
-- Extracts keyframes at 2 FPS (configurable)
-- Transcribes audio with Whisper
-- Computes CLIP and text embeddings
-
-#### 4. Build Index
-
-```bash
-# Insert all processed data into Milvus
-python scripts/build_index.py
-```
-
-#### 5. Launch UI
-
-```bash
-make ui  # Or: streamlit run src/videorag/ui/app.py
-```
-
-Open http://localhost:8501 and start querying!
-
-### Example Queries
-
-- "Find where the lecture explains backpropagation"
-- "Show clips about data preprocessing"
-- "When does the speaker discuss ethical AI?"
-
-## Development
-
-### Run Tests
-
-```bash
-make test
-```
-
-### Linting & Formatting
-
-```bash
-make format  # Run black + isort
-make lint    # Run ruff + mypy
-```
-
-### Pre-commit Hooks
-
-```bash
-pre-commit install
-pre-commit run --all-files
-```
+| Target | What it does |
+| --- | --- |
+| `setup` | Create `venv`, install `.[dev]`, install pre-commit hooks |
+| `ingest` | Download the demo videos (`scripts/download_demo_data.py`) |
+| `embed` | Full processing pipeline (`scripts/process_videos.py`) |
+| `index` | Build the Milvus index (`scripts/build_index.py`) |
+| `ui` | Launch the Streamlit app |
+| `up` / `down` / `logs` | Start, stop and follow the Milvus stack |
+| `test` / `lint` / `format` | pytest; ruff and mypy; black and isort |
 
 ## Configuration
 
-Key settings in `.env`:
+Settings are read from `.env` ([`config/settings.py`](src/videorag/config/settings.py), validated
+with pydantic). The ones you will touch most:
 
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `CHUNK_LENGTH_SEC` | Video chunk duration | 30 |
-| `CHUNK_OVERLAP_SEC` | Chunk overlap | 5 |
-| `KEYFRAME_SAMPLE_RATE` | Keyframes per second | 2.0 |
-| `CLIP_MODEL` | HuggingFace CLIP model | `openai/clip-vit-base-patch32` |
-| `TEXT_EMBEDDING_MODEL` | Sentence transformer model | `sentence-transformers/all-MiniLM-L6-v2` |
-| `WHISPER_MODEL` | Whisper size | `base` |
-| `TOP_K` | Number of retrieval results | 5 |
-| `CLIP_WEIGHT` | Visual similarity weight | 0.5 |
-| `TEXT_WEIGHT` | Text similarity weight | 0.5 |
-| `LLM_PROVIDER` | `openai` or `anthropic` | `openai` |
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `CHUNK_LENGTH_SEC` / `CHUNK_OVERLAP_SEC` | 30 / 5 | Segment length and overlap (5 to 300 s / 0 to 60 s) |
+| `KEYFRAME_SAMPLE_RATE` | 2.0 | Keyframes per second |
+| `CLIP_MODEL` | `openai/clip-vit-base-patch32` | Visual and text-to-image embeddings |
+| `TEXT_EMBEDDING_MODEL` | `sentence-transformers/all-MiniLM-L6-v2` | Transcript embeddings |
+| `WHISPER_MODEL`, `WHISPER_DEVICE` | `base`, `cpu` | Transcription model and device |
+| `TOP_K` | 5 | Segments retrieved per question |
+| `CLIP_WEIGHT` / `TEXT_WEIGHT` | 0.5 / 0.5 | Balance between visual and spoken matches |
+| `LLM_PROVIDER` | `openai` | `openai` or `anthropic` |
+| `MILVUS_HOST`, `MILVUS_PORT` | `localhost`, `19530` | Milvus connection |
 
-## API Usage
+If answers miss visual content, raise `CLIP_WEIGHT`; if they miss what was said, raise
+`TEXT_WEIGHT`.
+
+## Python API
 
 ```python
 from videorag.index.milvus_client import MilvusClient
@@ -196,125 +120,88 @@ from videorag.rag.pipeline import VideoRAGPipeline
 from videorag.text.embedder import TextEmbedder
 from videorag.vision.clip_embedder import CLIPEmbedder
 
-# Initialize components
-milvus_client = MilvusClient()
-milvus_client.collection = milvus_client.create_collection()
-milvus_client.load_collection()
+milvus = MilvusClient()
+milvus.collection = milvus.create_collection()
+milvus.load_collection()
 
-text_embedder = TextEmbedder()
-clip_embedder = CLIPEmbedder()
-
-# Create pipeline
 pipeline = VideoRAGPipeline(
-    milvus_client=milvus_client,
-    text_embedder=text_embedder,
-    clip_embedder=clip_embedder,
+    milvus_client=milvus,
+    text_embedder=TextEmbedder(),
+    clip_embedder=CLIPEmbedder(),
 )
 
-# Query
-result = pipeline.query(
-    query="Find lectures about neural networks",
-    top_k=5,
-    generate_answer=True,
-)
-
+result = pipeline.query("Find lectures about neural networks", top_k=5, generate_answer=True)
 print(result["answer"])
 for chunk in result["chunks"]:
     print(f"{chunk['video_id']} @ {chunk['start_time']:.1f}s: {chunk['transcript'][:100]}")
 ```
 
+`pipeline.retrieve(query, use_clip=..., use_text=...)` returns the segments without calling an LLM,
+and either modality can be switched off.
+
 ## Evaluation
 
-The system includes retrieval metrics:
+[`eval/metrics.py`](src/videorag/eval/metrics.py) implements **Hit@K**, **Precision@K**,
+**Recall@K** and **MRR**, covered by [`tests/test_metrics.py`](tests/test_metrics.py). There is no
+labelled benchmark set in the repository and no published results yet.
 
-- **Hit@K**: Recall of any relevant item in top-k
-- **Precision@K**: Fraction of top-k that are relevant
-- **Recall@K**: Fraction of all relevant items in top-k
-- **MRR**: Mean Reciprocal Rank
+## Repository layout
 
-See `src/videorag/eval/metrics.py` for implementations.
+```text
+src/videorag/
+├── io/        video reading and time-based chunking
+├── vision/    keyframe extraction and CLIP embeddings
+├── asr/       Whisper transcription
+├── text/      transcript and query embeddings
+├── index/     Milvus schema and client (hybrid search)
+├── rag/       retrieval pipeline and grounded answer generation
+├── ui/        Streamlit app
+├── eval/      retrieval metrics
+├── config/    pydantic settings
+└── utils/     logging and paths
+scripts/       download_demo_data.py, process_videos.py, build_index.py
+compose.yaml   Milvus, etcd and MinIO
+docker/        application Dockerfile
+tests/         chunking and metrics tests
+```
 
-## Docker Deployment
+## Limitations
+
+- **Spoken language only through Whisper.** There is no speaker diarization; every segment's
+  transcript is a single stream.
+- **Extra services to run.** Milvus runs in Docker together with etcd and MinIO.
+- **Costs and keys.** Answers call a paid LLM API; retrieval alone does not.
+- **Rights.** Only process videos you are allowed to use, and keep API keys in `.env`.
+- **Tests are light.** Chunking and metrics are tested; the pipeline, Milvus client and UI are not.
+
+## Development
 
 ```bash
-# Start full stack
-docker compose up -d
-
-# View logs
-docker compose logs -f
-
-# Stop services
-docker compose down
+make test       # pytest
+make lint       # ruff and mypy
+make format     # black and isort
 ```
 
-## Project Structure
-
-```
-VideoRAG/
-├── src/videorag/          # Main package
-│   ├── config/            # Settings & configuration
-│   ├── io/                # Video I/O and chunking
-│   ├── asr/               # Whisper transcription
-│   ├── vision/            # CLIP embeddings & keyframes
-│   ├── text/              # Text embeddings
-│   ├── index/             # Milvus client & schema
-│   ├── rag/               # Retrieval & generation pipeline
-│   ├── ui/                # Streamlit app
-│   ├── eval/              # Evaluation metrics
-│   └── utils/             # Logging, paths, etc.
-├── scripts/               # CLI processing scripts
-├── tests/                 # Pytest unit tests
-├── docker/                # Dockerfile
-├── compose.yaml           # Docker Compose for Milvus
-└── data/                  # Data directories (gitignored)
-```
-
-## Troubleshooting
-
-**Milvus connection failed**
-- Ensure Milvus is running: `docker compose ps`
-- Check logs: `docker compose logs milvus`
-
-**Out of memory during embedding**
-- Reduce batch sizes in scripts
-- Use smaller models (e.g., `WHISPER_MODEL=tiny`)
-- Set `EMBEDDING_DEVICE=cpu` if GPU OOM
-
-**Poor retrieval quality**
-- Increase `TOP_K` for more candidates
-- Adjust `CLIP_WEIGHT` / `TEXT_WEIGHT` balance
-- Use longer context with larger `CHUNK_LENGTH_SEC`
-
-## Contributing
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) for development guidelines.
-
-## License
-
-MIT License - see [LICENSE](LICENSE)
+CI runs black, isort, ruff and pytest on every push and pull request (mypy is currently
+non-blocking). See [CONTRIBUTING.md](CONTRIBUTING.md) and
+[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 
 ## Citation
 
-If you use VideoRAG in research, please cite:
-
 ```bibtex
-@software{videorag2025,
-  author = {Ayham Jo},
-  title = {VideoRAG: Multimodal Retrieval-Augmented Generation over Video Corpora},
-  year = {2025},
-  url = {https://github.com/AyhamJo7/VideoRAG}
+@software{videorag,
+  author = {AyhamJo7},
+  title  = {VideoRAG: Multimodal Retrieval-Augmented Generation over Video Corpora},
+  url    = {https://github.com/AyhamJo7/VideoRAG}
 }
 ```
 
-## Acknowledgments
+## License
 
-Built with:
-- [OpenAI CLIP](https://github.com/openai/CLIP)
-- [OpenAI Whisper](https://github.com/openai/whisper)
-- [Milvus](https://milvus.io/)
-- [Sentence Transformers](https://www.sbert.net/)
-- [Streamlit](https://streamlit.io/)
+MIT. See [LICENSE](LICENSE).
 
----
+## Acknowledgements
 
-For questions or issues, please open a [GitHub issue](https://github.com/AyhamJo7/VideoRAG/issues).
+[OpenAI CLIP](https://github.com/openai/CLIP) ·
+[OpenAI Whisper](https://github.com/openai/whisper) · [Milvus](https://milvus.io) ·
+[Sentence Transformers](https://www.sbert.net) · [Streamlit](https://streamlit.io)
